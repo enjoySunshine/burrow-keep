@@ -4,6 +4,13 @@ export interface HeapWrapper<T> {
 	value: T
 }
 
+export interface MinHeapSaveState<T> {
+	/** Value of the internal insertion counter */
+	timestamp: number,
+	/** Raw heap contents, preserving the order used by the heap */
+	heap: HeapWrapper<T>[]
+}
+
 export class MinHeap<T> {
 	private heap: HeapWrapper<T>[];
 	private timestamp : number;
@@ -120,6 +127,35 @@ export class MinHeap<T> {
 	}
 	debugPrint() {
 		console.log(this.heap);
+	}
+
+	/**
+	 * Export the raw heap state. Callers are responsible for making the
+	 * contained values serializable.
+	 */
+	getState(): MinHeapSaveState<T> {
+		return {
+			timestamp: this.timestamp,
+			heap: this.heap.map(({key, timestamp, value}) => ({key, timestamp, value}))
+		};
+	}
+
+	/**
+	 * Restore a state previously returned by getState. The heap layout is
+	 * restored verbatim, so entries with equal keys keep their previous order.
+	 */
+	setState(state: MinHeapSaveState<T>) {
+		if (!state || typeof state.timestamp !== "number" || !Array.isArray(state.heap)) {
+			throw new Error("Invalid heap state");
+		}
+		this.heap = state.heap.map(({key, timestamp, value}) => {
+			if (typeof key !== "number" || typeof timestamp !== "number") {
+				throw new Error("Invalid heap entry");
+			}
+			return {key, timestamp, value};
+		});
+		this.timestamp = state.timestamp;
+		return this;
 	}
 
 }

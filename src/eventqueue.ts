@@ -1,4 +1,10 @@
-import {MinHeap} from "./MinHeap.js";
+import {MinHeap, MinHeapSaveState} from "./MinHeap.js";
+import {ActorId, ActorIdFunction, ActorResolver, createIdSerializer, resolveActor} from "./serializer.js";
+
+export interface EventQueueSaveState {
+	time: number,
+	events: MinHeapSaveState<ActorId>
+}
 
 export default class EventQueue<T = any> {
 	_time: number;
@@ -71,5 +77,53 @@ export default class EventQueue<T = any> {
 	remove(event: T) {
 		return this._events.remove(event);
 	};
+
+	/**
+	 * Export the queue state as a plain, JSON-serializable object. Every queued
+	 * item is stored through the supplied key function, so no references to
+	 * game objects leak into the result.
+	 *
+	 * The heap layout, the insertion counter and the elapsed time are all
+	 * preserved, which keeps the ordering of items scheduled for the same
+	 * moment identical after loading.
+	 */
+	getState(keyFn: ActorIdFunction<T>): EventQueueSaveState {
+		const idOf = createIdSerializer(keyFn);
+		const events = this._events.getState();
+		return {
+			time: this._time,
+			events: {
+				timestamp: events.timestamp,
+				heap: events.heap.map(({key, timestamp, value}) => ({key, timestamp, value: idOf(value)}))
+			}
+		};
+	}
+
+	/**
+	 * Restore a state previously returned by getState.
+	 *
+	 * Items are looked up by their saved ids via the resolver (a function or an
+	 * object map). A missing item is an error: silently dropping a scheduled
+	 * item would change the turn order.
+	 */
+	setState(state: EventQueueSaveState, resolver: ActorResolver<T>) {
+		if (!state || typeof state.time !== "number" || !state.events) {
+			throw new Error("Invalid event queue state");
+		}
+		if (typeof state.events.timestamp !== "number" || !Array.isArray(state.events.heap)) {
+			throw new Error("Invalid event queue heap state");
+		}
+
+		const heap = state.events.heap.map(({key, timestamp, value}) => {
+			if (typeof key !== "number" || typeof timestamp !== "number") {
+				throw new Error("Invalid event queue entry");
+			}
+			return {key, timestamp, value: resolveActor(resolver, value)};
+		});
+
+		this._time = state.time;
+		this._events.setState({timestamp: state.events.timestamp, heap});
+		return this;
+	}
 }
 

@@ -85,3 +85,44 @@ describe("EventQueue", function() {
 		expect(q.getTime()).toEqual(10);
 	});
 });
+
+describe("EventQueue state", function() {
+	it("should round-trip elapsed time and pending events", function() {
+		var q = new ROT.EventQueue();
+		var a = {id:"a"}, b = {id:"b"}, c = {id:"c"};
+		q.add(a, 5); q.add(b, 5); q.add(c, 10);
+		q.get();
+		var saved = JSON.parse(JSON.stringify(q.getState(function(x) { return x.id; })));
+		var q2 = new ROT.EventQueue();
+		q2.setState(saved, {a:a, b:b, c:c});
+		expect(q2.getTime()).toEqual(q.getTime());
+		expect(q2.get()).toBe(b);
+		expect(q2.get()).toBe(c);
+	});
+
+	it("should keep same-time insertion order", function() {
+		var q = new ROT.EventQueue();
+		var items = [1,2,3,4,5].map(function(id) { return {id:id}; });
+		items.forEach(function(x) { q.add(x, 1); });
+		var saved = JSON.parse(JSON.stringify(q.getState(function(x) { return x.id; })));
+		var q2 = new ROT.EventQueue();
+		var map = {}; items.forEach(function(x) { map[x.id] = x; });
+		q2.setState(saved, map);
+		for (var i=0;i<5;i++) { expect(q2.get().id).toEqual(q.get().id); }
+	});
+
+	it("should store ids, not objects", function() {
+		var q = new ROT.EventQueue();
+		q.add({id:"x", secret:"s"}, 3);
+		var text = JSON.stringify(q.getState(function(x) { return x.id; }));
+		expect(text).toContain('"x"');
+		expect(text).not.toContain("secret");
+	});
+
+	it("should throw for an unknown id", function() {
+		var q = new ROT.EventQueue();
+		q.add({id:"x"}, 3);
+		var saved = q.getState(function(x) { return x.id; });
+		expect(function() { new ROT.EventQueue().setState(saved, {}); }).toThrowError(/x/);
+	});
+});

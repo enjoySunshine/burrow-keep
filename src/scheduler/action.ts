@@ -14,6 +14,25 @@ export default class Action<T = any> extends Scheduler<T> {
 		this._duration = this._defaultDuration; /* for this._current */
 	}
 
+	getType() { return "Action"; }
+
+	protected _getExtraState() {
+		return {defaultDuration: this._defaultDuration, duration: this._duration};
+	}
+
+	protected _setExtraState(state: any) {
+		if (state === undefined) {
+			this._defaultDuration = 1;
+			this._duration = this._defaultDuration;
+			return;
+		}
+		if (!state || typeof state.defaultDuration !== "number" || typeof state.duration !== "number") {
+			throw new Error("Invalid Action scheduler state");
+		}
+		this._defaultDuration = state.defaultDuration;
+		this._duration = state.duration;
+	}
+
 	/**
 	 * @param {object} item
 	 * @param {bool} repeat

@@ -186,4 +186,83 @@ describe("Scheduler", function() {
 			});
 		}));
 	});
+
+	describe("state save/load", function() {
+		var actors = {};
+		["A","B","C"].forEach(function(id) {
+			actors[id] = {id: id, speed: 100, getSpeed: function() { return this.speed; }};
+		});
+		var keyFn = function(actor) { return actor.id; };
+
+		function roundTrip(Ctor, configure) {
+			var s1 = new Ctor();
+			configure(s1);
+			var saved = JSON.parse(JSON.stringify(s1.getState(keyFn)));
+			var s2 = new Ctor();
+			s2.setState(saved, actors);
+			return {s1: s1, s2: s2, saved: saved};
+		}
+
+		function collect(s, n) {
+			var result = [];
+			for (var i=0;i<n;i++) { result.push(s.next()); }
+			return result;
+		}
+
+		it("should round-trip Simple schedulers", function() {
+			var r = roundTrip(ROT.Scheduler.Simple, function(s) {
+				["A","B","C"].forEach(function(id) { s.add(actors[id], true); });
+				s.next(); s.next();
+			});
+			expect(collect(r.s2, 6)).toEqual(collect(r.s1, 6));
+		});
+
+		it("should round-trip Speed schedulers", function() {
+			var r = roundTrip(ROT.Scheduler.Speed, function(s) {
+				s.add(actors.A, true);
+				s.add(actors.B, true, 1/3);
+				s.add(actors.C, true);
+				s.next();
+			});
+			expect(collect(r.s2, 6)).toEqual(collect(r.s1, 6));
+			expect(r.s2.getTime()).toEqual(r.s1.getTime());
+		});
+
+		it("should round-trip Action schedulers mid-action", function() {
+			var r = roundTrip(ROT.Scheduler.Action, function(s) {
+				["A","B","C"].forEach(function(id) { s.add(actors[id], true); });
+				s.next();
+				s.setDuration(3);
+			});
+			expect(collect(r.s2, 6)).toEqual(collect(r.s1, 6));
+			expect(r.s2.getTime()).toEqual(r.s1.getTime());
+		});
+
+		it("should store only ids, never actor objects", function() {
+			var s = new ROT.Scheduler.Speed();
+			["A","B"].forEach(function(id) { s.add(actors[id], true); });
+			s.next();
+			var text = JSON.stringify(s.getState(keyFn));
+			expect(text).toContain('"A"');
+			expect(text).not.toContain("getSpeed");
+			expect(text).not.toContain("speed");
+		});
+
+		it("should throw when an actor id cannot be resolved", function() {
+			var s = new ROT.Scheduler.Speed();
+			s.add(actors.A, true);
+			s.add(actors.B, true);
+			var saved = s.getState(keyFn);
+			var loaded = new ROT.Scheduler.Speed();
+			expect(function() { loaded.setState(saved, {A: actors.A}); }).toThrowError(/B/);
+		});
+
+		it("should throw when loading into a different scheduler type", function() {
+			var s = new ROT.Scheduler.Speed();
+			s.add(actors.A, true);
+			var saved = s.getState(keyFn);
+			expect(function() { new ROT.Scheduler.Action().setState(saved, actors); }).toThrowError(/Action/);
+		});
+	});
+
 });

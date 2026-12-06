@@ -7,6 +7,12 @@ export default class Action<T = any> extends Scheduler<T> {
     _defaultDuration: number;
     _duration: number;
     constructor();
+    getType(): string;
+    protected _getExtraState(): {
+        defaultDuration: number;
+        duration: number;
+    };
+    protected _setExtraState(state: any): void;
     /**
      * @param {object} item
      * @param {bool} repeat

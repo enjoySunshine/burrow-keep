@@ -14,6 +14,25 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
    * Alea is licensed according to the http://en.wikipedia.org/wiki/MIT_License.
    */
   var FRAC = 2.3283064365386963e-10; /* 2^-32 */
+  function seedToJson(seed) {
+    /* JSON has no Infinity/NaN; keep the exact value as a string */
+    return isFinite(seed) ? seed : String(seed);
+  }
+  function seedFromJson(seed) {
+    if (typeof seed === "number") {
+      return seed;
+    }
+    if (seed === "Infinity") {
+      return Infinity;
+    }
+    if (seed === "-Infinity") {
+      return -Infinity;
+    }
+    if (seed === "NaN") {
+      return NaN;
+    }
+    throw new Error("Invalid RNG save state seed " + JSON.stringify(seed));
+  }
   var RNG = /*#__PURE__*/function () {
     function RNG() {
       this._seed = 0;
@@ -142,10 +161,34 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
      * Set a previously retrieved state.
      */;
     _proto.setState = function setState(state) {
+      if (!Array.isArray(state) || state.length < 4) {
+        throw new Error("Invalid RNG state");
+      }
       this._s0 = state[0];
       this._s1 = state[1];
       this._s2 = state[2];
       this._c = state[3];
+      return this;
+    }
+    /**
+     * Get a complete, JSON-serializable save state. Unlike getState, this also
+     * preserves the seed reported by getSeed().
+     */;
+    _proto.getSaveState = function getSaveState() {
+      return {
+        seed: seedToJson(this._seed),
+        state: this.getState()
+      };
+    }
+    /**
+     * Restore a state previously returned by getSaveState.
+     */;
+    _proto.setSaveState = function setSaveState(saveState) {
+      if (!saveState || typeof saveState !== "object" || !Array.isArray(saveState.state)) {
+        throw new Error("Invalid RNG save state");
+      }
+      this.setState(saveState.state);
+      this._seed = seedFromJson(saveState.seed);
       return this;
     }
     /**
@@ -2442,9 +2485,107 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
     };
     _proto11.debugPrint = function debugPrint() {
       console.log(this.heap);
+    }
+    /**
+     * Export the raw heap state. Callers are responsible for making the
+     * contained values serializable.
+     */;
+    _proto11.getState = function getState() {
+      return {
+        timestamp: this.timestamp,
+        heap: this.heap.map(function (_ref2) {
+          var key = _ref2.key,
+            timestamp = _ref2.timestamp,
+            value = _ref2.value;
+          return {
+            key: key,
+            timestamp: timestamp,
+            value: value
+          };
+        })
+      };
+    }
+    /**
+     * Restore a state previously returned by getState. The heap layout is
+     * restored verbatim, so entries with equal keys keep their previous order.
+     */;
+    _proto11.setState = function setState(state) {
+      if (!state || typeof state.timestamp !== "number" || !Array.isArray(state.heap)) {
+        throw new Error("Invalid heap state");
+      }
+      this.heap = state.heap.map(function (_ref3) {
+        var key = _ref3.key,
+          timestamp = _ref3.timestamp,
+          value = _ref3.value;
+        if (typeof key !== "number" || typeof timestamp !== "number") {
+          throw new Error("Invalid heap entry");
+        }
+        return {
+          key: key,
+          timestamp: timestamp,
+          value: value
+        };
+      });
+      this.timestamp = state.timestamp;
+      return this;
     };
     return MinHeap;
   }();
+  /**
+   * Helpers shared by the state-saving APIs.
+   *
+   * A saved state never contains references to game objects. Actors (or any
+   * other values handled by the schedulers) are represented by stable IDs that
+   * are supplied by the game.
+   */
+  function validateActorId(id) {
+    if (typeof id === "string") {
+      return id;
+    }
+    if (typeof id === "number" && isFinite(id)) {
+      return id;
+    }
+    throw new Error("Invalid actor id " + JSON.stringify(id) + "; actor ids must be finite numbers or strings");
+  }
+  function resolveActor(resolver, id) {
+    var actor;
+    if (typeof resolver === "function") {
+      actor = resolver(id);
+    } else if (resolver && typeof resolver === "object") {
+      actor = resolver[String(id)];
+    } else {
+      throw new Error("No actor resolver supplied when loading state");
+    }
+    if (actor === undefined || actor === null) {
+      throw new Error("Cannot resolve actor id " + JSON.stringify(id) + ": no matching actor was supplied");
+    }
+    return actor;
+  }
+  /**
+   * Returns an id-producing function that is stable for a given actor and
+   * rejects two different actors sharing the same id.
+   */
+  function createIdSerializer(keyFn) {
+    if (typeof keyFn !== "function") {
+      throw new Error("A key function (actor => id) is required when saving state");
+    }
+    var byActor = new Map();
+    var byId = new Map();
+    return function (actor) {
+      var previous = byActor.get(actor);
+      if (previous !== undefined) {
+        return previous;
+      }
+      var id = validateActorId(keyFn(actor));
+      var existingActor = byId.get(id);
+      if (existingActor !== undefined && existingActor !== actor) {
+        throw new Error("Duplicate actor id " + JSON.stringify(id) + "; actor ids must be unique");
+      }
+      byActor.set(actor, id);
+      byId.set(id, actor);
+      return id;
+    };
+  }
   var EventQueue = /*#__PURE__*/function () {
     /**
      * @class Generic event queue: stores events and retrieves them based on their time
@@ -2513,6 +2654,69 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
     _proto12.remove = function remove(event) {
       return this._events.remove(event);
     };
+    /**
+     * Export the queue state as a plain, JSON-serializable object. Every queued
+     * item is stored through the supplied key function, so no references to
+     * game objects leak into the result.
+     *
+     * The heap layout, the insertion counter and the elapsed time are all
+     * preserved, which keeps the ordering of items scheduled for the same
+     * moment identical after loading.
+     */
+    _proto12.getState = function getState(keyFn) {
+      var idOf = createIdSerializer(keyFn);
+      var events = this._events.getState();
+      return {
+        time: this._time,
+        events: {
+          timestamp: events.timestamp,
+          heap: events.heap.map(function (_ref4) {
+            var key = _ref4.key,
+              timestamp = _ref4.timestamp,
+              value = _ref4.value;
+            return {
+              key: key,
+              timestamp: timestamp,
+              value: idOf(value)
+            };
+          })
+        }
+      };
+    }
+    /**
+     * Restore a state previously returned by getState.
+     *
+     * Items are looked up by their saved ids via the resolver (a function or an
+     * object map). A missing item is an error: silently dropping a scheduled
+     * item would change the turn order.
+     */;
+    _proto12.setState = function setState(state, resolver) {
+      if (!state || typeof state.time !== "number" || !state.events) {
+        throw new Error("Invalid event queue state");
+      }
+      if (typeof state.events.timestamp !== "number" || !Array.isArray(state.events.heap)) {
+        throw new Error("Invalid event queue heap state");
+      }
+      var heap = state.events.heap.map(function (_ref5) {
+        var key = _ref5.key,
+          timestamp = _ref5.timestamp,
+          value = _ref5.value;
+        if (typeof key !== "number" || typeof timestamp !== "number") {
+          throw new Error("Invalid event queue entry");
+        }
+        return {
+          key: key,
+          timestamp: timestamp,
+          value: resolveActor(resolver, value)
+        };
+      });
+      this._time = state.time;
+      this._events.setState({
+        timestamp: state.events.timestamp,
+        heap: heap
+      });
+      return this;
+    };
     return EventQueue;
   }();
   var Scheduler = /*#__PURE__*/function () {
@@ -2525,9 +2729,27 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       this._current = null;
     }
     /**
-     * @see ROT.EventQueue#getTime
+     * Identifier used in save states to verify that the scheduler is restored
+     * by the same implementation.
      */
     var _proto13 = Scheduler.prototype;
+    _proto13.getType = function getType() {
+      return "Scheduler";
+    }
+    /**
+     * Implementation-specific state to include in a save. Pure data only.
+     */;
+    _proto13._getExtraState = function _getExtraState() {
+      return undefined;
+    }
+    /**
+     * Restore implementation-specific state. Called after the queue has been
+     * restored.
+     */;
+    _proto13._setExtraState = function _setExtraState(_state) {}
+    /**
+     * @see ROT.EventQueue#getTime
+     */;
     _proto13.getTime = function getTime() {
       return this._queue.getTime();
     }
@@ -2581,6 +2803,60 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
     _proto13.next = function next() {
       this._current = this._queue.get();
       return this._current;
+    }
+    /**
+     * Export the complete scheduler state as a plain, JSON-serializable
+     * object. Items are represented by ids produced by the supplied key
+     * function; no game object references are stored.
+     *
+     * The queue is exported verbatim (heap layout, insertion counter, elapsed
+     * time), and the pending repeat/current bookkeeping is included, so a
+     * restored scheduler continues with exactly the same ordering.
+     */;
+    _proto13.getState = function getState(keyFn) {
+      var idOf = createIdSerializer(keyFn);
+      var extra = this._getExtraState();
+      var state = {
+        type: this.getType(),
+        queue: this._queue.getState(idOf),
+        repeat: this._repeat.map(function (item) {
+          return idOf(item);
+        }),
+        current: this._current === null ? null : idOf(this._current)
+      };
+      if (extra !== undefined) {
+        state.extra = extra;
+      }
+      return state;
+    }
+    /**
+     * Restore a state previously returned by getState.
+     *
+     * @param state The saved state
+     * @param resolver A function or an object map translating saved ids back to items
+     */;
+    _proto13.setState = function setState(state, resolver) {
+      if (!state || typeof state.type !== "string" || !state.queue) {
+        throw new Error("Invalid scheduler state");
+      }
+      if (state.type !== this.getType()) {
+        throw new Error("Cannot load " + JSON.stringify(state.type) + " scheduler state into a " + this.getType() + " scheduler");
+      }
+      if (!Array.isArray(state.repeat)) {
+        throw new Error("Invalid scheduler repeat state");
+      }
+      if (state.current === undefined) {
+        throw new Error("Invalid scheduler current state");
+      }
+      var repeat = state.repeat.map(function (id) {
+        return resolveActor(resolver, id);
+      });
+      var current = state.current === null ? null : resolveActor(resolver, state.current);
+      this._queue.setState(state.queue, resolver);
+      this._repeat = repeat;
+      this._current = current;
+      this._setExtraState(state.extra);
+      return this;
     };
     return Scheduler;
   }();
@@ -2593,6 +2869,9 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       return _Scheduler.apply(this, arguments) || this;
     }
     var _proto14 = Simple.prototype;
+    _proto14.getType = function getType() {
+      return "Simple";
+    };
     _proto14.add = function add(item, repeat) {
       this._queue.add(item, 0);
       return _Scheduler.prototype.add.call(this, item, repeat);
@@ -2614,12 +2893,15 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       return _Scheduler2.apply(this, arguments) || this;
     }
     var _proto15 = Speed.prototype;
+    _proto15.getType = function getType() {
+      return "Speed";
+    }
     /**
      * @param {object} item anything with "getSpeed" method
      * @param {bool} repeat
      * @param {number} [time=1/item.getSpeed()]
      * @see ROT.Scheduler#add
-     */
+     */;
     _proto15.add = function add(item, repeat, time) {
       this._queue.add(item, time !== undefined ? time : 1 / item.getSpeed());
       return _Scheduler2.prototype.add.call(this, item, repeat);
@@ -2648,13 +2930,34 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       _this9._duration = _this9._defaultDuration; /* for this._current */
       return _this9;
     }
+    var _proto16 = Action.prototype;
+    _proto16.getType = function getType() {
+      return "Action";
+    };
+    _proto16._getExtraState = function _getExtraState() {
+      return {
+        defaultDuration: this._defaultDuration,
+        duration: this._duration
+      };
+    };
+    _proto16._setExtraState = function _setExtraState(state) {
+      if (state === undefined) {
+        this._defaultDuration = 1;
+        this._duration = this._defaultDuration;
+        return;
+      }
+      if (!state || typeof state.defaultDuration !== "number" || typeof state.duration !== "number") {
+        throw new Error("Invalid Action scheduler state");
+      }
+      this._defaultDuration = state.defaultDuration;
+      this._duration = state.duration;
+    }
     /**
      * @param {object} item
      * @param {bool} repeat
      * @param {number} [time=1]
      * @see ROT.Scheduler#add
-     */
-    var _proto16 = Action.prototype;
+     */;
     _proto16.add = function add(item, repeat, time) {
       this._queue.add(item, time || this._defaultDuration);
       return _Scheduler3.prototype.add.call(this, item, repeat);
@@ -3144,13 +3447,13 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
     PreciseShadowcasting: PreciseShadowcasting,
     RecursiveShadowcasting: RecursiveShadowcasting
   };
-  var Map = /*#__PURE__*/function () {
+  var Map$1 = /*#__PURE__*/function () {
     /**
      * @class Base map generator
      * @param {int} [width=ROT.DEFAULT_WIDTH]
      * @param {int} [height=ROT.DEFAULT_HEIGHT]
      */
-    function Map(width, height) {
+    function Map$1(width, height) {
       if (width === void 0) {
         width = DEFAULT_WIDTH;
       }
@@ -3160,7 +3463,7 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       this._width = width;
       this._height = height;
     }
-    var _proto21 = Map.prototype;
+    var _proto21 = Map$1.prototype;
     _proto21._fillMap = function _fillMap(value) {
       var map = [];
       for (var i = 0; i < this._width; i++) {
@@ -3171,16 +3474,16 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       }
       return map;
     };
-    return Map;
+    return Map$1;
   }();
   /**
    * @class Simple empty rectangular room
    * @augments ROT.Map
    */
-  var Arena = /*#__PURE__*/function (_Map) {
-    _inheritsLoose(Arena, _Map);
+  var Arena = /*#__PURE__*/function (_Map$) {
+    _inheritsLoose(Arena, _Map$);
     function Arena() {
-      return _Map.apply(this, arguments) || this;
+      return _Map$.apply(this, arguments) || this;
     }
     var _proto22 = Arena.prototype;
     _proto22.create = function create(callback) {
@@ -3195,16 +3498,16 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       return this;
     };
     return Arena;
-  }(Map);
+  }(Map$1);
   /**
    * @class Dungeon map: has rooms and corridors
    * @augments ROT.Map
    */
-  var Dungeon = /*#__PURE__*/function (_Map2) {
-    _inheritsLoose(Dungeon, _Map2);
+  var Dungeon = /*#__PURE__*/function (_Map$2) {
+    _inheritsLoose(Dungeon, _Map$2);
     function Dungeon(width, height) {
       var _this10;
-      _this10 = _Map2.call(this, width, height) || this;
+      _this10 = _Map$2.call(this, width, height) || this;
       _this10._rooms = [];
       _this10._corridors = [];
       return _this10;
@@ -3225,7 +3528,7 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       return this._corridors;
     };
     return Dungeon;
-  }(Map);
+  }(Map$1);
   /**
    * @class Dungeon feature; has own .create() method
    */
@@ -3654,8 +3957,8 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       return null;
     }
     /**
-     * Generates connectors beween rooms
-     * @returns {bool} success Was this attempt successfull?
+     * Generates connectors between rooms
+     * @returns {bool} success Was this attempt successful?
      */;
     _proto26._generateCorridors = function _generateCorridors() {
       var cnt = 0;
@@ -3920,14 +4223,14 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
    * @param {int[]} [options.survive] List of neighbor counts for an existing  cell to survive
    * @param {int} [options.topology] Topology 4 or 6 or 8
    */
-  var Cellular = /*#__PURE__*/function (_Map3) {
-    _inheritsLoose(Cellular, _Map3);
+  var Cellular = /*#__PURE__*/function (_Map$3) {
+    _inheritsLoose(Cellular, _Map$3);
     function Cellular(width, height, options) {
       var _this14;
       if (options === void 0) {
         options = {};
       }
-      _this14 = _Map3.call(this, width, height) || this;
+      _this14 = _Map$3.call(this, width, height) || this;
       _this14._options = {
         born: [5, 6, 7, 8],
         survive: [4, 5, 6, 7, 8],
@@ -4221,7 +4524,7 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       return p[0] + "." + p[1];
     };
     return Cellular;
-  }(Map);
+  }(Map$1);
   var FEATURES = {
     "room": Room,
     "corridor": Corridor
@@ -4296,7 +4599,7 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
           featureAttempts++;
           if (this._tryFeature(x, y, dir[0], dir[1])) {
             /* feature added */
-            //if (this._rooms.length + this._corridors.length == 2) { this._rooms[0].addDoor(x, y); } /* first room oficially has doors */
+            //if (this._rooms.length + this._corridors.length == 2) { this._rooms[0].addDoor(x, y); } /* first room officially has doors */
             this._removeSurroundingWalls(x, y);
             this._removeSurroundingWalls(x - dir[0], y - dir[1]);
             break;
@@ -4475,10 +4778,10 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
    * Maze generator - Eller's algorithm
    * See http://homepages.cwi.nl/~tromp/maze.html for explanation
    */
-  var EllerMaze = /*#__PURE__*/function (_Map4) {
-    _inheritsLoose(EllerMaze, _Map4);
+  var EllerMaze = /*#__PURE__*/function (_Map$4) {
+    _inheritsLoose(EllerMaze, _Map$4);
     function EllerMaze() {
-      return _Map4.apply(this, arguments) || this;
+      return _Map$4.apply(this, arguments) || this;
     }
     var _proto29 = EllerMaze.prototype;
     _proto29.create = function create(callback) {
@@ -4537,16 +4840,16 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       return this;
     };
     return EllerMaze;
-  }(Map);
+  }(Map$1);
   /**
    * @class Recursively divided maze, http://en.wikipedia.org/wiki/Maze_generation_algorithm#Recursive_division_method
    * @augments ROT.Map
    */
-  var DividedMaze = /*#__PURE__*/function (_Map5) {
-    _inheritsLoose(DividedMaze, _Map5);
+  var DividedMaze = /*#__PURE__*/function (_Map$5) {
+    _inheritsLoose(DividedMaze, _Map$5);
     function DividedMaze() {
       var _this16;
-      _this16 = _Map5.apply(this, arguments) || this;
+      _this16 = _Map$5.apply(this, arguments) || this;
       _this16._stack = [];
       _this16._map = [];
       return _this16;
@@ -4642,19 +4945,19 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       this._stack.push([x + 1, y + 1, room[2], room[3]]); /* right bottom */
     };
     return DividedMaze;
-  }(Map);
+  }(Map$1);
   /**
    * Icey's Maze generator
    * See http://roguebasin.com/index.php/Simple_maze for explanation
    */
-  var IceyMaze = /*#__PURE__*/function (_Map6) {
-    _inheritsLoose(IceyMaze, _Map6);
+  var IceyMaze = /*#__PURE__*/function (_Map$6) {
+    _inheritsLoose(IceyMaze, _Map$6);
     function IceyMaze(width, height, regularity) {
       var _this17;
       if (regularity === void 0) {
         regularity = 0;
       }
-      _this17 = _Map6.call(this, width, height) || this;
+      _this17 = _Map$6.call(this, width, height) || this;
       _this17._regularity = regularity;
       _this17._map = [];
       return _this17;
@@ -4749,16 +5052,16 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       return map[x][y];
     };
     return IceyMaze;
-  }(Map);
+  }(Map$1);
   /**
-   * Dungeon generator which uses the "orginal" Rogue dungeon generation algorithm. See https://github.com/Davidslv/rogue-like/blob/master/docs/references/Mark_Damon_Hughes/07_Roguelike_Dungeon_Generation.md
+   * Dungeon generator which uses the "original" Rogue dungeon generation algorithm. See https://github.com/Davidslv/rogue-like/blob/master/docs/references/Mark_Damon_Hughes/07_Roguelike_Dungeon_Generation.md
    * @author hyakugei
    */
-  var Rogue = /*#__PURE__*/function (_Map7) {
-    _inheritsLoose(Rogue, _Map7);
+  var Rogue = /*#__PURE__*/function (_Map$7) {
+    _inheritsLoose(Rogue, _Map$7);
     function Rogue(width, height, options) {
       var _this18;
-      _this18 = _Map7.call(this, width, height) || this;
+      _this18 = _Map$7.call(this, width, height) || this;
       _this18.map = [];
       _this18.rooms = [];
       _this18.connectedCells = [];
@@ -5101,7 +5404,7 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
       }
     };
     return Rogue;
-  }(Map);
+  }(Map$1);
   var index$2 = {
     Arena: Arena,
     Uniform: Uniform,
@@ -5429,15 +5732,11 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
     Dijkstra: Dijkstra,
     AStar: AStar
   };
-
-  /**
-   * @class Asynchronous main loop
-   * @param {ROT.Scheduler} scheduler
-   */
   var Engine = /*#__PURE__*/function () {
     function Engine(scheduler) {
       this._scheduler = scheduler;
       this._lock = 1;
+      this._waitingForPromise = false;
     }
     /**
      * Start the main loop. When this call returns, the loop is locked.
@@ -5461,6 +5760,7 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
         throw new Error("Cannot unlock unlocked engine");
       }
       this._lock--;
+      this._waitingForPromise = false;
       while (!this._lock) {
         var actor = this._scheduler.next();
         if (!actor) {
@@ -5470,9 +5770,61 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
         if (result && result.then) {
           /* actor returned a "thenable", looks like a Promise */
           this.lock();
+          this._waitingForPromise = true;
           result.then(this.unlock.bind(this));
         }
       }
+      return this;
+    }
+    /**
+     * Export the complete engine state (including the scheduler) as a plain,
+     * JSON-serializable object. Actors are represented by ids supplied by
+     * keyFn.
+     */;
+    _proto37.getState = function getState(keyFn) {
+      return {
+        scheduler: this._scheduler.getState(keyFn),
+        lock: this._lock,
+        waitingForPromise: this._waitingForPromise
+      };
+    }
+    /**
+     * Restore a state previously returned by getState. The scheduler must be
+     * the same implementation and type as the one that produced the state.
+     *
+     * The restored engine is paused immediately before the next action, so
+     * start() (or unlock()) continues exactly where the saved game stopped:
+     *
+     * - a promise that was pending at save time cannot be transferred; it is
+     *   treated as having completed;
+     * - a game saved while the loop was running (lock count zero) resumes with
+     *   the next actor;
+     * - any extra locks taken by the game are preserved.
+     *
+     * @param state Saved engine state
+     * @param resolver Function or object map translating saved ids back to actors
+     */;
+    _proto37.setState = function setState(state, resolver) {
+      if (!state || !state.scheduler) {
+        throw new Error("Invalid engine state");
+      }
+      if (typeof state.lock !== "number" || !isFinite(state.lock) || state.lock < 0) {
+        throw new Error("Invalid engine state: lock");
+      }
+      this._scheduler.setState(state.scheduler, resolver);
+      /*
+       * A lock count of zero means the loop was running. Recreate the same
+       * "paused right before the next action" state that a locked engine has,
+       * so that start()/unlock() continues with scheduler.next().
+       *
+       * When a promise was pending at save time, the current actor has
+       * already acted; the engine is simply locked. The caller resolves
+       * whatever input/action the promise represented and unlocks, exactly
+       * as the promise's completion would have done. The scheduler then
+       * advances (and re-schedules the current actor) as usual.
+       */
+      this._waitingForPromise = !!state.waitingForPromise;
+      this._lock = state.lock === 0 ? 1 : state.lock;
       return this;
     };
     return Engine;
@@ -5675,6 +6027,43 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
     };
     return Lighting;
   }();
+  /**
+   * Capture the engine and RNG state in one plain, JSON-serializable object.
+   *
+   * @param engine The engine running the game
+   * @param keyFn Returns a stable, unique id for each actor
+   */
+  function getState(engine, keyFn) {
+    return {
+      version: 1,
+      engine: engine.getState(keyFn),
+      rng: RNG$1.getSaveState()
+    };
+  }
+  /**
+   * Restore a state previously returned by getState.
+   *
+   * @param engine A freshly constructed engine whose scheduler has the same
+   *   (empty) type as the saved one
+   * @param state The saved state
+   * @param resolver A function or an object map translating saved actor ids back
+   *   to the game's actor objects. Every id referenced by the state must resolve;
+   *   a missing id throws.
+   */
+  function setState(engine, state, resolver) {
+    if (!state || typeof state !== "object") {
+      throw new Error("Invalid save state");
+    }
+    if (state.version !== 1) {
+      throw new Error("Unsupported save state version " + JSON.stringify(state.version));
+    }
+    if (!state.engine || !state.rng) {
+      throw new Error("Invalid save state: missing engine or RNG state");
+    }
+    RNG$1.setSaveState(state.rng);
+    engine.setState(state.engine, resolver);
+    return engine;
+  }
   var Util = util;
   var Color = color;
   var Text = text;
@@ -5696,6 +6085,8 @@ function _setPrototypeOf(o, p) { _setPrototypeOf = Object.setPrototypeOf ? Objec
   exports.StringGenerator = StringGenerator;
   exports.Text = Text;
   exports.Util = Util;
+  exports.getSaveState = getState;
+  exports.setSaveState = setState;
   Object.defineProperty(exports, '__esModule', {
     value: true
   });

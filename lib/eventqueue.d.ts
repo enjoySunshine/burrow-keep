@@ -1,4 +1,9 @@
-import { MinHeap } from "./MinHeap.js";
+import { MinHeap, MinHeapSaveState } from "./MinHeap.js";
+import { ActorId, ActorIdFunction, ActorResolver } from "./serializer.js";
+export interface EventQueueSaveState {
+    time: number;
+    events: MinHeapSaveState<ActorId>;
+}
 export default class EventQueue<T = any> {
     _time: number;
     _events: MinHeap<T>;
@@ -36,4 +41,22 @@ export default class EventQueue<T = any> {
      * @returns {bool} success?
      */
     remove(event: T): boolean;
+    /**
+     * Export the queue state as a plain, JSON-serializable object. Every queued
+     * item is stored through the supplied key function, so no references to
+     * game objects leak into the result.
+     *
+     * The heap layout, the insertion counter and the elapsed time are all
+     * preserved, which keeps the ordering of items scheduled for the same
+     * moment identical after loading.
+     */
+    getState(keyFn: ActorIdFunction<T>): EventQueueSaveState;
+    /**
+     * Restore a state previously returned by getState.
+     *
+     * Items are looked up by their saved ids via the resolver (a function or an
+     * object map). A missing item is an error: silently dropping a scheduled
+     * item would change the turn order.
+     */
+    setState(state: EventQueueSaveState, resolver: ActorResolver<T>): this;
 }

@@ -6,6 +6,7 @@ export interface SpeedActor {
  * @class Speed-based scheduler
  */
 export default class Speed<T extends SpeedActor = SpeedActor> extends Scheduler<T> {
+    getType(): string;
     /**
      * @param {object} item anything with "getSpeed" method
      * @param {bool} repeat

@@ -2,6 +2,16 @@
  * This code is an implementation of Alea algorithm; (C) 2010 Johannes Baagøe.
  * Alea is licensed according to the http://en.wikipedia.org/wiki/MIT_License.
  */
+export interface RNGState {
+    /**
+     * The seed, as returned by getSeed(). Finite numbers are stored as numbers;
+     * "Infinity", "-Infinity" and "NaN" (all representable via setSeed but not
+     * by JSON numbers) are stored as strings.
+     */
+    seed: number | string;
+    /** The Alea internal state, as returned by getState() */
+    state: number[];
+}
 declare class RNG {
     _seed: number;
     _s0: number;
@@ -58,6 +68,15 @@ declare class RNG {
      * Set a previously retrieved state.
      */
     setState(state: number[]): this;
+    /**
+     * Get a complete, JSON-serializable save state. Unlike getState, this also
+     * preserves the seed reported by getSeed().
+     */
+    getSaveState(): RNGState;
+    /**
+     * Restore a state previously returned by getSaveState.
+     */
+    setSaveState(saveState: RNGState): this;
     /**
      * Returns a cloned RNG
      */

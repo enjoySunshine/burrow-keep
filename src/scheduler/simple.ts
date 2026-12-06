@@ -4,6 +4,8 @@ import Scheduler from "./scheduler.js";
  * @class Simple fair scheduler (round-robin style)
  */
 export default class Simple<T = any> extends Scheduler<T> {
+	getType() { return "Simple"; }
+
 	add(item: any, repeat: boolean) {
 		this._queue.add(item, 0);
 		return super.add(item, repeat);

@@ -5,6 +5,30 @@
 
 const FRAC = 2.3283064365386963e-10; /* 2^-32 */
 
+export interface RNGState {
+	/**
+	 * The seed, as returned by getSeed(). Finite numbers are stored as numbers;
+	 * "Infinity", "-Infinity" and "NaN" (all representable via setSeed but not
+	 * by JSON numbers) are stored as strings.
+	 */
+	seed: number | string,
+	/** The Alea internal state, as returned by getState() */
+	state: number[]
+}
+
+function seedToJson(seed: number): number | string {
+	/* JSON has no Infinity/NaN; keep the exact value as a string */
+	return isFinite(seed) ? seed : String(seed);
+}
+
+function seedFromJson(seed: number | string): number {
+	if (typeof seed === "number") { return seed; }
+	if (seed === "Infinity") { return Infinity; }
+	if (seed === "-Infinity") { return -Infinity; }
+	if (seed === "NaN") { return NaN; }
+	throw new Error(`Invalid RNG save state seed ${JSON.stringify(seed)}`);
+}
+
 class RNG {
 	_seed = 0;
 	_s0 = 0;
@@ -134,10 +158,36 @@ class RNG {
 	 * Set a previously retrieved state.
 	 */
 	setState(state: number[]) {
+		if (!Array.isArray(state) || state.length < 4) {
+			throw new Error("Invalid RNG state");
+		}
 		this._s0 = state[0];
 		this._s1 = state[1];
 		this._s2 = state[2];
 		this._c  = state[3];
+		return this;
+	}
+
+	/**
+	 * Get a complete, JSON-serializable save state. Unlike getState, this also
+	 * preserves the seed reported by getSeed().
+	 */
+	getSaveState(): RNGState {
+		return {
+			seed: seedToJson(this._seed),
+			state: this.getState()
+		};
+	}
+
+	/**
+	 * Restore a state previously returned by getSaveState.
+	 */
+	setSaveState(saveState: RNGState) {
+		if (!saveState || typeof saveState !== "object" || !Array.isArray(saveState.state)) {
+			throw new Error("Invalid RNG save state");
+		}
+		this.setState(saveState.state);
+		this._seed = seedFromJson(saveState.seed);
 		return this;
 	}
 

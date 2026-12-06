@@ -3,6 +3,12 @@ export interface HeapWrapper<T> {
     timestamp: number;
     value: T;
 }
+export interface MinHeapSaveState<T> {
+    /** Value of the internal insertion counter */
+    timestamp: number;
+    /** Raw heap contents, preserving the order used by the heap */
+    heap: HeapWrapper<T>[];
+}
 export declare class MinHeap<T> {
     private heap;
     private timestamp;
@@ -23,4 +29,14 @@ export declare class MinHeap<T> {
     private updateUp;
     private updateDown;
     debugPrint(): void;
+    /**
+     * Export the raw heap state. Callers are responsible for making the
+     * contained values serializable.
+     */
+    getState(): MinHeapSaveState<T>;
+    /**
+     * Restore a state previously returned by getState. The heap layout is
+     * restored verbatim, so entries with equal keys keep their previous order.
+     */
+    setState(state: MinHeapSaveState<T>): this;
 }
